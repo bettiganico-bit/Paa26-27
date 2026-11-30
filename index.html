@@ -28,32 +28,36 @@
   </script>
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      initializeFirestore,
+      persistentLocalCache,
+      persistentMultipleTabManager,
+      doc,
+      setDoc,
+      deleteDoc,
+      onSnapshot,
+      collection
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     window.__cloudBridge = null;
+
     (async function initInstitutionalCloud() {
       try {
-        let firebaseConfig = null;
-        if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-          firebaseConfig = JSON.parse(__firebase_config);
-        } else if (window.CUSTOM_FIREBASE_CONFIG && window.CUSTOM_FIREBASE_CONFIG.apiKey) {
-          firebaseConfig = window.CUSTOM_FIREBASE_CONFIG;
-        }
-        if (!firebaseConfig) return;
-        const appId = typeof __app_id !== 'undefined' ? __app_id : 'paa-cee-2026-27';
+        const firebaseConfig = window.CUSTOM_FIREBASE_CONFIG;
+        if (!firebaseConfig || !firebaseConfig.apiKey) return;
+
+        const appId = 'paa-cee-2026-27';
         const app = initializeApp(firebaseConfig);
         const auth = getAuth(app);
-        const db = getFirestore(app);
 
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
+        const db = initializeFirestore(app, {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager()
+          })
+        });
 
-        const user = auth.currentUser;
-        if (!user) return;
+        await signInAnonymously(auth);
 
         const recordsCol = collection(db, 'artifacts', appId, 'public', 'data', 'paa_records');
         const metaDoc = doc(db, 'artifacts', appId, 'public', 'data', 'paa_meta', 'config');
@@ -62,51 +66,69 @@
         window.__cloudBridge = {
           ready: true,
           async saveRecord(record) {
-            if (!auth.currentUser || !record || !record.id) return;
-            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'paa_records', record.id), record);
+            if (!record || !record.id) return;
+            const cleanRecord = JSON.parse(JSON.stringify(record));
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'paa_records', record.id), cleanRecord, { merge: true });
           },
           async deleteRecord(recordId) {
-            if (!auth.currentUser || !recordId) return;
-            const { deleteDoc } = await import("https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js");
+            if (!recordId) return;
             await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'paa_records', recordId));
           },
           async saveMeta(planes, fechasClases) {
-            if (!auth.currentUser) return;
-            await setDoc(metaDoc, { planes: planes || {}, fechasClases: fechasClases || {}, updatedAt: Date.now() }, { merge: true });
+            await setDoc(metaDoc, {
+              planes: JSON.parse(JSON.stringify(planes || {})),
+              fechasClases: JSON.parse(JSON.stringify(fechasClases || {})),
+              updatedAt: Date.now()
+            }, { merge: true });
           },
           async saveRosters(rosters, docentesEmails) {
-            if (!auth.currentUser) return;
-            await setDoc(rostersDoc, { rosters: rosters || {}, docentesEmails: docentesEmails || {}, updatedAt: Date.now() }, { merge: true });
+            await setDoc(rostersDoc, {
+              rosters: JSON.parse(JSON.stringify(rosters || {})),
+              docentesEmails: JSON.parse(JSON.stringify(docentesEmails || {})),
+              updatedAt: Date.now()
+            }, { merge: true });
           }
         };
 
-        onSnapshot(recordsCol, (snap) => {
+        onSnapshot(recordsCol, { includeMetadataChanges: true }, (snap) => {
           const liveRecords = [];
           snap.forEach((d) => liveRecords.push(d.data()));
           if (typeof window.onCloudRecordsSnapshot === 'function') {
             window.onCloudRecordsSnapshot(liveRecords);
           }
-        }, () => {
+          const isSynced = !snap.metadata.hasPendingWrites && !snap.metadata.fromCache;
+          if (typeof window.updateCloudSyncBadge === 'function') {
+            window.updateCloudSyncBadge(isSynced ? 'ok' : 'saving');
+          }
+        }, (err) => {
+          console.error("Error Firestore records:", err.code, err.message);
           if (typeof window.updateCloudSyncBadge === 'function') window.updateCloudSyncBadge('error');
+          if (typeof window.showToast === 'function') {
+            window.showToast(`Error Firebase (${err.code}): revisá reglas o Auth Anónimo`, 'error');
+          }
         });
 
         onSnapshot(metaDoc, (snap) => {
           if (snap.exists() && typeof window.onCloudMetaSnapshot === 'function') {
             window.onCloudMetaSnapshot(snap.data());
           }
-        }, () => {});
+        }, (err) => console.error("Error Firestore meta:", err.code));
 
         onSnapshot(rostersDoc, (snap) => {
           if (snap.exists() && typeof window.onCloudRostersSnapshot === 'function') {
             window.onCloudRostersSnapshot(snap.data());
           }
-        }, () => {});
+        }, (err) => console.error("Error Firestore rosters:", err.code));
 
         if (typeof window.onCloudBridgeReady === 'function') {
           window.onCloudBridgeReady();
         }
       } catch (e) {
+        console.error("Fallo crítico inicializando Firebase:", e.code, e.message);
         if (typeof window.updateCloudSyncBadge === 'function') window.updateCloudSyncBadge('error');
+        if (typeof window.showToast === 'function') {
+          window.showToast(`No conectó Firebase: ${e.code || e.message}`, 'error');
+        }
       }
     })();
   </script>
@@ -339,14 +361,14 @@
             <span class="hidden sm:inline">+ Agregar Curso</span>
           </button>
 
-          <button type="button" onclick="syncWithGoogleSheets('pull', false)" class="inline-flex items-center gap-1.5 bg-brand-800 hover:bg-brand-700 text-brand-100 text-xs font-semibold px-2.5 py-2 rounded-xl border border-brand-600 transition cursor-pointer" title="Sincronizar ahora con otros dispositivos">
+          <button type="button" onclick="forceRealtimeRefresh()" class="inline-flex items-center gap-1.5 bg-brand-800 hover:bg-brand-700 text-brand-100 text-xs font-semibold px-2.5 py-2 rounded-xl border border-brand-600 transition cursor-pointer" title="Sincronizar ahora con otros dispositivos">
             <i class="fa-solid fa-rotate text-ceeGold-400"></i>
             <span class="hidden lg:inline">Actualizar</span>
           </button>
 
           <button onclick="openBackupModal()" class="inline-flex items-center gap-1.5 bg-brand-800 hover:bg-brand-700 text-brand-100 text-xs font-semibold px-2.5 py-2 rounded-xl border border-brand-600 transition cursor-pointer" title="Respaldar o restaurar todos los datos cargados">
             <i id="cloud-sync-icon" class="fa-solid fa-cloud-check text-emerald-400"></i>
-            <span id="cloud-sync-label" class="hidden xl:inline">Nube Activa</span>
+            <span id="cloud-sync-label" class="hidden xl:inline">Tiempo Real OK</span>
           </button>
         </div>
       </div>
@@ -876,7 +898,7 @@ function doPost(e) {
       <div class="p-5 space-y-4">
         <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 space-y-1">
           <div class="font-bold flex items-center gap-1.5"><i class="fa-solid fa-circle-check text-emerald-600"></i> Guardado automático activo</div>
-          <p class="text-[11px] text-emerald-800">Cada asistencia, plan adeudado, fecha o cierre se guarda localmente y se sincroniza automáticamente con Google Drive / Nube Institucional.</p>
+          <p class="text-[11px] text-emerald-800">Cada asistencia, plan adeudado, fecha o cierre se guarda localmente y se sincroniza automáticamente con la nube institucional en tiempo real.</p>
           <p class="text-[11px] font-bold text-emerald-950 pt-1" id="backup-stats-summary"></p>
         </div>
 
@@ -1495,16 +1517,25 @@ function doPost(e) {
 
     window.onCloudBridgeReady = function () {
       updateCloudSyncBadge('ok');
-      if (appState.records.length > 0) {
-        appState.records.forEach(r => window.__cloudBridge.saveRecord(r));
-        window.__cloudBridge.saveMeta(appState.planes, appState.fechasClases);
-      }
+      const label = document.getElementById('cloud-sync-label');
+      if (label) label.textContent = 'Tiempo Real OK';
     };
+
+    function forceRealtimeRefresh() {
+      if (window.__cloudBridge && window.__cloudBridge.ready) {
+        saveState();
+        showToast('Sincronizado en tiempo real con Firebase');
+      } else if (getActiveGasUrl()) {
+        syncWithGoogleSheets('pull', false);
+      }
+    }
 
     window.onCloudRecordsSnapshot = function (liveRecords) {
       appState.records = Array.isArray(liveRecords) ? liveRecords.map(normalizeRecord).filter(Boolean) : [];
       persistLocalState();
       updateCloudSyncBadge('ok');
+      const label = document.getElementById('cloud-sync-label');
+      if (label) label.textContent = 'Tiempo Real OK';
       populateFilters();
       renderClasePills();
       if (currentTab === 'carga') renderCargaView();
@@ -1594,12 +1625,12 @@ function doPost(e) {
         label.textContent = 'Guardando...';
       } else if (status === 'error') {
         icon.className = 'fa-solid fa-cloud-exclamation text-amber-300';
-        label.textContent = 'Local + Drive';
-        if (statusText) statusText.innerHTML = '<span class="text-amber-700 font-semibold">Guardado localmente. Revisá permisos "Cualquier usuario" en Google Apps Script si querés sincronizar en Drive.</span>';
+        label.textContent = 'Local + Nube';
+        if (statusText) statusText.innerHTML = '<span class="text-amber-700 font-semibold">Revisá las reglas de Firestore o Auth Anónimo si no sincroniza.</span>';
       } else {
         icon.className = 'fa-solid fa-cloud-check text-emerald-400';
-        label.textContent = 'Nube Activa';
-        if (statusText) statusText.innerHTML = '<span class="text-emerald-700 font-semibold"><i class="fa-solid fa-circle-check mr-1"></i>Sincronización automática activa.</span>';
+        label.textContent = 'Tiempo Real OK';
+        if (statusText) statusText.innerHTML = '<span class="text-emerald-700 font-semibold"><i class="fa-solid fa-circle-check mr-1"></i>Sincronización en tiempo real activa.</span>';
       }
     }
     window.updateCloudSyncBadge = updateCloudSyncBadge;
@@ -3632,7 +3663,6 @@ function doPost(e) {
             data = null;
           }
 
-          // Fallback por GET (saveChunk) en paquetes de 2 registros para no superar el límite de URL
           if (!data || !data.ok) {
             const sep = url.includes('?') ? '&' : '?';
             const recordsList = appState.records || [];
@@ -3674,7 +3704,7 @@ function doPost(e) {
             if (!silent) showToast(`Guardado y sincronizado (${data.count ?? appState.records.length} registro/s)`);
           } else {
             updateCloudSyncBadge('error');
-            if (!silent) showToast('No se pudo confirmar guardado en Google Drive. Revisá permisos del Apps Script.', 'error');
+            if (!silent) showToast('No se pudo confirmar guardado en Google Drive.', 'error');
           }
         }
       } catch (err) {
