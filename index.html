@@ -1446,154 +1446,115 @@ function doPost(e) {
     let isSyncInFlight = false;
     let pendingPushAfterSync = false;
     let deletedRecordIds = new Set();
-// ... existing code ... -->
-    async function syncWithGoogleSheets(action = 'push', silent = false) {
-      const url = getActiveGasUrl();
-      if (!url) return;
-      if (isSyncInFlight) {
-        if (action === 'push') pendingPushAfterSync = true;
-        return;
-      }
-      isSyncInFlight = true;
+
+    function loadInitialState() {
       try {
-        if (action === 'pull') {
-          const sep = url.includes('?') ? '&' : '?';
-          const freshUrl = `${url}${sep}t=${Date.now()}`;
-          const res = await fetch(freshUrl, { cache: 'no-store', redirect: 'follow' });
-          const text = await res.text();
-          let data = null;
-          try { data = JSON.parse(text); } catch (e) {}
-          if (!data || data.ok === false) {
-            updateCloudSyncBadge('error');
-            if (!silent) showToast('Google Drive requiere que la implementación esté en "Quién tiene acceso: Cualquier usuario"', 'warning');
-            return;
-          }
-          const remoteState = data.state ? data.state : (Array.isArray(data.records) ? data : null);
-          if (remoteState && Array.isArray(remoteState.records)) {
-            if (remoteState.rosters && Object.keys(remoteState.rosters).length > 0) {
-              COURSE_ROSTERS = stripSampleStudentsFromRosters(remoteState.rosters);
-              try { localStorage.setItem(LOCAL_ROSTERS_KEY, JSON.stringify(COURSE_ROSTERS)); } catch (e) {}
-            }
-            if (remoteState.docentesEmails && Object.keys(remoteState.docentesEmails).length > 0) {
-              DOCENTES_EMAILS = { ...PRESET_DOCENTES_EMAILS, ...remoteState.docentesEmails };
-            }
-
-            const filteredRemote = remoteState.records.filter(r => r && !deletedRecordIds.has(r.id));
-            const mergedRecords = mergeRecordsById(appState.records, filteredRemote);
-            const mergedPlanes = { ...(remoteState.planes || {}), ...(appState.planes || {}) };
-            const mergedFechas = { ...(remoteState.fechasClases || {}), ...(appState.fechasClases || {}) };
-
-            const nextJson = JSON.stringify({
-              records: mergedRecords,
-              planes: mergedPlanes,
-              fechasClases: mergedFechas
-            });
-            const currJson = JSON.stringify(appState);
-
-            if (nextJson !== currJson) {
-              appState = JSON.parse(nextJson);
-              persistLocalState();
-              populateFilters();
-              renderClasePills();
-              if (cursoSubView === 'planes') renderPlanesEditor();
-              if (cursoSubView === 'fechas') renderFechasStepEditor();
-              if (currentTab === 'carga') renderCargaView();
-              if (currentTab === 'planilla') renderPlanillaView();
-              if (currentTab === 'estadisticas') renderStatsView();
-              if (currentTab === 'alumno') {
-                renderStudentSelectorList();
-                renderStudentProfile();
-              }
-              if (currentTab === 'sync') renderRosterBadges();
-            }
-            initialPullCompleted = true;
-            updateCloudSyncBadge('ok');
-            if (!silent) showToast(`Sincronizado en tiempo real (${appState.records.length} registro/s)`);
-          }
-        } else {
-          if (!initialPullCompleted && appState.records.length === 0) {
-            isSyncInFlight = false;
-            await syncWithGoogleSheets('pull', true);
-            return;
-          }
-          const payloadObj = {
-            action: 'saveAll',
-            updatedBy: getActiveSignerName(),
-            deletedIds: Array.from(deletedRecordIds),
-            records: appState.records || [],
-            planes: appState.planes || {},
-            fechasClases: appState.fechasClases || {},
-            rosters: COURSE_ROSTERS
+        const saved = JSON.parse(localStorage.getItem(LOCAL_STATE_KEY) || 'null');
+        if (saved && Array.isArray(saved.records)) {
+          return {
+            records: saved.records.map(normalizeRecord).filter(Boolean),
+            planes: saved.planes || {},
+            fechasClases: saved.fechasClases || {}
           };
-
-          let data = null;
-          try {
-            const res = await fetch(url, {
-              method: 'POST',
-              redirect: 'follow',
-              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-              body: JSON.stringify(payloadObj)
-            });
-            const text = await res.text();
-            data = JSON.parse(text);
-          } catch (postErr) {
-            data = null;
-          }
-
-          // Fallback por GET (saveChunk) en paquetes de 2 registros para no superar el límite de URL
-          if (!data || !data.ok) {
-            const sep = url.includes('?') ? '&' : '?';
-            const recordsList = appState.records || [];
-            const chunkSize = 2;
-            if (recordsList.length === 0) {
-              const emptyPayload = encodeURIComponent(JSON.stringify({
-                deletedIds: Array.from(deletedRecordIds),
-                records: [],
-                planes: appState.planes || {},
-                fechasClases: appState.fechasClases || {}
-              }));
-              const gRes = await fetch(`${url}${sep}action=saveChunk&payload=${emptyPayload}&t=${Date.now()}`, { cache: 'no-store', redirect: 'follow' });
-              try { data = JSON.parse(await gRes.text()); } catch (e) {}
-            } else {
-              for (let i = 0; i < recordsList.length; i += chunkSize) {
-                const slice = recordsList.slice(i, i + chunkSize);
-                const chunkPayload = encodeURIComponent(JSON.stringify({
-                  deletedIds: i === 0 ? Array.from(deletedRecordIds) : [],
-                  records: slice,
-                  planes: i === 0 ? (appState.planes || {}) : {},
-                  fechasClases: i === 0 ? (appState.fechasClases || {}) : {}
-                }));
-                const gRes = await fetch(`${url}${sep}action=saveChunk&payload=${chunkPayload}&t=${Date.now()}`, { cache: 'no-store', redirect: 'follow' });
-                try { data = JSON.parse(await gRes.text()); } catch (e) {}
-              }
-            }
-          }
-
-          if (data && data.ok) {
-            if (Array.isArray(data.records)) {
-              appState.records = data.records.map(normalizeRecord).filter(Boolean);
-              persistLocalState();
-              populateFilters();
-              if (currentTab === 'carga') renderCargaView();
-              if (currentTab === 'planilla') renderPlanillaView();
-            }
-            deletedRecordIds.clear();
-            updateCloudSyncBadge('ok');
-            if (!silent) showToast(`Guardado y sincronizado (${data.count ?? appState.records.length} registro/s)`);
-          } else {
-            updateCloudSyncBadge('error');
-            if (!silent) showToast('No se pudo confirmar guardado en Google Drive. Revisá permisos del Apps Script.', 'error');
-          }
         }
-      } catch (err) {
-        updateCloudSyncBadge('error');
-        if (!silent) showToast('No se pudo conectar con Google Drive.', 'error');
-      } finally {
-        isSyncInFlight = false;
-        if (pendingPushAfterSync) {
-          pendingPushAfterSync = false;
-          setTimeout(() => syncWithGoogleSheets('push', true), 250);
+      } catch (e) {}
+      return { records: [], planes: {}, fechasClases: {} };
+    }
+
+    let appState = loadInitialState();
+    let currentTab = 'carga';
+    let selectedDocente = 'ALL';
+    let selectedCurso = '';
+    let selectedEspacio = '';
+    let selectedInstancia = 'DIC';
+    let selectedClase = 1;
+    let expandedStudentId = null;
+    let editingPlanesStudentId = null;
+    let selectedStudentProfile = '';
+    let cursoSubView = 'estudiantes';
+    let modalCoDocentes = [];
+    let pendingDeleteStudentId = null;
+    let gasPushTimer = null;
+
+    window.onCloudBridgeReady = function () {
+      updateCloudSyncBadge('ok');
+      if (appState.records.length > 0) {
+        appState.records.forEach(r => window.__cloudBridge.saveRecord(r));
+        window.__cloudBridge.saveMeta(appState.planes, appState.fechasClases);
+      }
+    };
+
+    window.onCloudRecordsSnapshot = function (liveRecords) {
+      appState.records = Array.isArray(liveRecords) ? liveRecords.map(normalizeRecord).filter(Boolean) : [];
+      persistLocalState();
+      updateCloudSyncBadge('ok');
+      populateFilters();
+      renderClasePills();
+      if (currentTab === 'carga') renderCargaView();
+      if (currentTab === 'planilla') renderPlanillaView();
+      if (currentTab === 'estadisticas') renderStatsView();
+      if (currentTab === 'alumno') {
+        renderStudentSelectorList();
+        renderStudentProfile();
+      }
+    };
+
+    window.onCloudMetaSnapshot = function (meta) {
+      if (meta && meta.planes) appState.planes = meta.planes;
+      if (meta && meta.fechasClases) appState.fechasClases = meta.fechasClases;
+      persistLocalState();
+      renderClasePills();
+      if (cursoSubView === 'planes') renderPlanesEditor();
+      if (cursoSubView === 'fechas') renderFechasStepEditor();
+      if (currentTab === 'carga') renderCargaView();
+      if (currentTab === 'planilla') renderPlanillaView();
+    };
+
+    window.onCloudRostersSnapshot = function (data) {
+      if (data && data.rosters && Object.keys(data.rosters).length > 0) {
+        COURSE_ROSTERS = stripSampleStudentsFromRosters(data.rosters);
+        try { localStorage.setItem(LOCAL_ROSTERS_KEY, JSON.stringify(COURSE_ROSTERS)); } catch (e) {}
+      }
+      if (data && data.docentesEmails) {
+        DOCENTES_EMAILS = { ...PRESET_DOCENTES_EMAILS, ...data.docentesEmails };
+      }
+      if (currentTab === 'sync') renderRosterBadges();
+    };
+
+    function persistLocalState() {
+      try {
+        localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(appState));
+      } catch (e) {}
+    }
+
+    function saveState(changedRecord = null, syncRemote = true) {
+      if (changedRecord && typeof changedRecord === 'object') {
+        changedRecord.updatedAt = Date.now();
+      } else {
+        const now = Date.now();
+        appState.records.forEach(r => { if (!r.updatedAt) r.updatedAt = now; });
+      }
+      persistLocalState();
+      if (!syncRemote) return;
+
+      if (window.__cloudBridge && window.__cloudBridge.ready) {
+        updateCloudSyncBadge('saving');
+        const tasks = [];
+        if (changedRecord && typeof changedRecord === 'object') {
+          tasks.push(window.__cloudBridge.saveRecord(changedRecord));
+        } else {
+          appState.records.forEach(r => tasks.push(window.__cloudBridge.saveRecord(r)));
         }
+        tasks.push(window.__cloudBridge.saveMeta(appState.planes, appState.fechasClases));
+        Promise.all(tasks)
+          .then(() => updateCloudSyncBadge('ok'))
+          .catch(() => updateCloudSyncBadge('error'));
+      } else if (getActiveGasUrl()) {
+        updateCloudSyncBadge('saving');
+        clearTimeout(gasPushTimer);
+        gasPushTimer = setTimeout(() => {
+          syncWithGoogleSheets('push', true);
+        }, 500);
       }
     }
 
@@ -1671,7 +1632,7 @@ function doPost(e) {
             return;
           }
           appState = {
-            records: parsed.appState.records || [],
+            records: (parsed.appState.records || []).map(normalizeRecord).filter(Boolean),
             planes: parsed.appState.planes || {},
             fechasClases: parsed.appState.fechasClases || {}
           };
@@ -3564,7 +3525,10 @@ function doPost(e) {
     async function syncWithGoogleSheets(action = 'push', silent = false) {
       const url = getActiveGasUrl();
       if (!url) return;
-      if (isSyncInFlight && silent) return;
+      if (isSyncInFlight) {
+        if (action === 'push') pendingPushAfterSync = true;
+        return;
+      }
       isSyncInFlight = true;
       try {
         if (action === 'pull') {
@@ -3634,23 +3598,52 @@ function doPost(e) {
             records: appState.records || [],
             planes: appState.planes || {},
             fechasClases: appState.fechasClases || {},
-            rosters: COURSE_ROSTERS,
-            docentesEmails: DOCENTES_EMAILS,
-            state: {
-              ...appState,
-              rosters: COURSE_ROSTERS,
-              docentesEmails: DOCENTES_EMAILS
-            }
+            rosters: COURSE_ROSTERS
           };
-          const res = await fetch(url, {
-            method: 'POST',
-            redirect: 'follow',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify(payloadObj)
-          });
-          const text = await res.text();
+
           let data = null;
-          try { data = JSON.parse(text); } catch (e) {}
+          try {
+            const res = await fetch(url, {
+              method: 'POST',
+              redirect: 'follow',
+              headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+              body: JSON.stringify(payloadObj)
+            });
+            const text = await res.text();
+            data = JSON.parse(text);
+          } catch (postErr) {
+            data = null;
+          }
+
+          // Fallback por GET (saveChunk) en paquetes de 2 registros para no superar el límite de URL
+          if (!data || !data.ok) {
+            const sep = url.includes('?') ? '&' : '?';
+            const recordsList = appState.records || [];
+            const chunkSize = 2;
+            if (recordsList.length === 0) {
+              const emptyPayload = encodeURIComponent(JSON.stringify({
+                deletedIds: Array.from(deletedRecordIds),
+                records: [],
+                planes: appState.planes || {},
+                fechasClases: appState.fechasClases || {}
+              }));
+              const gRes = await fetch(`${url}${sep}action=saveChunk&payload=${emptyPayload}&t=${Date.now()}`, { cache: 'no-store', redirect: 'follow' });
+              try { data = JSON.parse(await gRes.text()); } catch (e) {}
+            } else {
+              for (let i = 0; i < recordsList.length; i += chunkSize) {
+                const slice = recordsList.slice(i, i + chunkSize);
+                const chunkPayload = encodeURIComponent(JSON.stringify({
+                  deletedIds: i === 0 ? Array.from(deletedRecordIds) : [],
+                  records: slice,
+                  planes: i === 0 ? (appState.planes || {}) : {},
+                  fechasClases: i === 0 ? (appState.fechasClases || {}) : {}
+                }));
+                const gRes = await fetch(`${url}${sep}action=saveChunk&payload=${chunkPayload}&t=${Date.now()}`, { cache: 'no-store', redirect: 'follow' });
+                try { data = JSON.parse(await gRes.text()); } catch (e) {}
+              }
+            }
+          }
+
           if (data && data.ok) {
             if (Array.isArray(data.records)) {
               appState.records = data.records.map(normalizeRecord).filter(Boolean);
@@ -3661,17 +3654,21 @@ function doPost(e) {
             }
             deletedRecordIds.clear();
             updateCloudSyncBadge('ok');
-            if (!silent) showToast(`Guardado y fusionado en Google Drive (${data.count ?? appState.records.length} registro/s)`);
+            if (!silent) showToast(`Guardado y sincronizado (${data.count ?? appState.records.length} registro/s)`);
           } else {
             updateCloudSyncBadge('error');
-            if (!silent) showToast('Revisá en Apps Script que "Quién tiene acceso" sea "Cualquier usuario"', 'error');
+            if (!silent) showToast('No se pudo confirmar guardado en Google Drive. Revisá permisos del Apps Script.', 'error');
           }
         }
       } catch (err) {
         updateCloudSyncBadge('error');
-        if (!silent) showToast('No se pudo conectar con Google Drive. Revisá permisos del Apps Script.', 'error');
+        if (!silent) showToast('No se pudo conectar con Google Drive.', 'error');
       } finally {
         isSyncInFlight = false;
+        if (pendingPushAfterSync) {
+          pendingPushAfterSync = false;
+          setTimeout(() => syncWithGoogleSheets('push', true), 250);
+        }
       }
     }
 
@@ -3693,7 +3690,13 @@ function doPost(e) {
         const surname = normalizeAlpha(docName.split(',')[0]);
         if (surname.length >= 4 && alphaPrefix.includes(surname)) return docName;
       }
-      return null;
+      const parts = userPrefix.split(/[._-]+/).filter(Boolean);
+      const formatted = parts.length >= 2
+        ? `${parts[parts.length - 1].toUpperCase()}, ${parts.slice(0, -1).join(' ').toUpperCase()}`
+        : userPrefix.toUpperCase();
+      DOCENTES_EMAILS[formatted] = clean;
+      if (!DOCENTES_DB.includes(formatted)) DOCENTES_DB.push(formatted);
+      return formatted;
     }
 
     function submitGateLogin() {
