@@ -1,0 +1,112 @@
+<!-- ... existing code ... -->
+          if (!data || data.ok === false) {
+            updateCloudSyncBadge('error');
+            if (!silent) showToast('Google Drive requiere que la implementación esté en "Quién tiene acceso: Cualquier usuario"', 'warning');
+            return;
+          }
+          const remoteState = data.state ? data.state : (Array.isArray(data.records) ? data : null);
+          if (remoteState && Array.isArray(remoteState.records)) {
+            if (remoteState.rosters && Object.keys(remoteState.rosters).length > 0) {
+              COURSE_ROSTERS = stripSampleStudentsFromRosters(remoteState.rosters);
+              try { localStorage.setItem(LOCAL_ROSTERS_KEY, JSON.stringify(COURSE_ROSTERS)); } catch (e) {}
+            }
+            if (remoteState.docentesEmails && Object.keys(remoteState.docentesEmails).length > 0) {
+              DOCENTES_EMAILS = { ...PRESET_DOCENTES_EMAILS, ...remoteState.docentesEmails };
+            }
+            const nextJson = JSON.stringify({
+              records: remoteState.records || [],
+              planes: remoteState.planes || {},
+              fechasClases: remoteState.fechasClases || {}
+            });
+            const currJson = JSON.stringify(appState);
+            if (nextJson !== currJson) {
+              if (remoteState.records.length > 0 || Object.keys(remoteState.planes || {}).length > 0) {
+                appState = JSON.parse(nextJson);
+                persistLocalState();
+                populateFilters();
+                renderClasePills();
+                if (cursoSubView === 'planes') renderPlanesEditor();
+                if (cursoSubView === 'fechas') renderFechasStepEditor();
+                if (currentTab === 'carga') renderCargaView();
+                if (currentTab === 'planilla') renderPlanillaView();
+                if (currentTab === 'estadisticas') renderStatsView();
+                if (currentTab === 'sync') renderRosterBadges();
+              } else if (appState.records.length > 0) {
+                await syncWithGoogleSheets('push', true);
+              }
+            }
+            updateCloudSyncBadge('ok');
+            if (!silent) showToast('Datos sincronizados en tiempo real desde Google Drive');
+          }
+        } else {
+          const payloadObj = {
+            action: 'saveAll',
+            updatedBy: getActiveSignerName(),
+            records: appState.records || [],
+            planes: appState.planes || {},
+            fechasClases: appState.fechasClases || {},
+            rosters: COURSE_ROSTERS,
+            docentesEmails: DOCENTES_EMAILS,
+            state: {
+              ...appState,
+              rosters: COURSE_ROSTERS,
+              docentesEmails: DOCENTES_EMAILS
+            }
+          };
+          const res = await fetch(url, {
+            method: 'POST',
+            redirect: 'follow',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(payloadObj)
+          });
+          const text = await res.text();
+          let data = null;
+          try { data = JSON.parse(text); } catch (e) {}
+          if (data && data.ok) {
+            updateCloudSyncBadge('ok');
+            if (!silent) showToast(`Guardado en Google Drive (${data.count ?? appState.records.length} registro/s)`);
+          } else {
+            updateCloudSyncBadge('error');
+            if (!silent) showToast('Revisá en Apps Script que "Quién tiene acceso" sea "Cualquier usuario"', 'error');
+          }
+        }
+      } catch (err) {
+        updateCloudSyncBadge('error');
+        if (!silent) showToast('No se pudo conectar con Google Drive. Revisá permisos del Apps Script.', 'error');
+      }
+    }
+<!-- ... existing code ... -->
+    // ==================== INICIALIZACIÓN AL CARGAR ====================
+    let liveSyncIntervalId = null;
+
+    function startRealtimeCloudPolling() {
+      if (liveSyncIntervalId) clearInterval(liveSyncIntervalId);
+      liveSyncIntervalId = setInterval(() => {
+        if (document.hidden) return;
+        const activeTag = (document.activeElement && document.activeElement.tagName) || '';
+        if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+        if (!(window.__cloudBridge && window.__cloudBridge.ready) && getActiveGasUrl()) {
+          syncWithGoogleSheets('pull', true);
+        }
+      }, 8000);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && !(window.__cloudBridge && window.__cloudBridge.ready) && getActiveGasUrl()) {
+        syncWithGoogleSheets('pull', true);
+      }
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      updateCloudSyncBadge('ok');
+      populateFilters();
+      renderClasePills();
+      renderCargaView();
+      if (!(window.__cloudBridge && window.__cloudBridge.ready) && getActiveGasUrl()) {
+        syncWithGoogleSheets('pull', true);
+        startRealtimeCloudPolling();
+      }
+    });
+  </script>
+</body>
+</html>
